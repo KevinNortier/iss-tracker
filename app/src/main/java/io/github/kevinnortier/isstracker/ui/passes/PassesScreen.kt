@@ -84,6 +84,7 @@ fun PassesRoute(
     onOpenLive: (noradId: Int) -> Unit,
     onOpenAim: (noradId: Int) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenTonight: () -> Unit,
     onOpenSatellites: () -> Unit,
     onOpenPass: (noradId: Int, riseMillis: Long) -> Unit,
     viewModel: PassesViewModel = viewModel(factory = PassesViewModel.Factory),
@@ -129,6 +130,9 @@ fun PassesRoute(
                     }
                 },
                 actions = {
+                    IconButton(onClick = onOpenTonight) {
+                        Icon(painterResource(R.drawable.ic_night_sky), contentDescription = "Tonight's sky")
+                    }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Filled.Settings, contentDescription = "Settings")
                     }

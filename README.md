@@ -6,8 +6,9 @@
 [![No Google Play Services](https://img.shields.io/badge/Google%20Play%20Services-not%20needed-success)](#privacy)
 
 An Android app that tells you when the International Space Station, and any other satellite you
-choose, passes over you, where to look, and when you can see it with your own eyes. It works offline,
-doesn't need Google Play Services, and keeps your location on your phone.
+choose, passes over you, where to look, and when you can see it with your own eyes. It also shows
+what's in tonight's sky (the Moon, the planets, bright stars and constellations) and points your phone
+at them. It works offline, doesn't need Google Play Services, and keeps your location on your phone.
 
 ## Features
 
@@ -25,15 +26,24 @@ doesn't need Google Play Services, and keeps your location on your phone.
 - **Next / current pass** — a countdown to the next pass, or live azimuth and elevation during one.
 - **Pass details** — a sky plot of the path (centre = straight up, edge = horizon, north up) with the
   sunlit part highlighted.
-- **Find in sky** — point the phone at a satellite: a ring shows where to move the phone, with
-  "turn right / tilt up" guidance and a vibration when you're on target. Pick the satellite at the
-  top of the screen. Use the back of the phone (held like a camera) or its top edge (e.g. strapped
-  along an antenna, binoculars or a camera). While the satellite is below the horizon it points at
-  where the next pass will rise.
+- **Tonight** — the night ahead at a glance (the moon button at the top of the pass list): sunset,
+  when it's fully dark, and sunrise; the Moon's phase with its rise, highest point and set; each
+  planet's times and brightness (or "too close to the Sun"); the constellations high in the sky and
+  the brightest stars that are up. Tap anything for its times and a Find in sky button. Handles
+  midnight sun, polar night and summer nights that never get fully dark.
+- **Find in sky** — point the phone at a satellite, the Moon, a planet, a bright star or a
+  constellation: a ring shows where to move the phone, with "turn right / tilt up" guidance and a
+  vibration when you're on target. Tap **Change** to pick another target: search by name (also
+  "alpha ori"-style designations) or show only what's up now. Use the back of the phone (held like a
+  camera) or its top edge (e.g. strapped along an antenna, binoculars or a camera). While the target
+  is below the horizon it points at where it will rise next; stars that never rise from where you
+  are say so. A constellation shows its brightest stars, each one tap away.
+- **Night sky catalogue** — the Moon, all seven other planets, 451 bright stars (253 with their
+  official IAU names) and all 88 constellations, built in and calculated on the phone.
 - **Compass or gyro heading** — the compass is corrected to true north and warns about magnetic
   interference (it shows the field strength; magnets like MagSafe make it unreliable). Gyro mode
   ignores magnets: north is taken from the compass once when the screen opens, and can be re-aligned
-  by pointing at the sun or a bright satellite.
+  by pointing at the sun, the Moon, a bright planet or star, or a bright satellite.
 - **Reminders** — tap the bell on a pass to get a notification before it rises or reaches its
   highest point (5–60 minutes before, default 15). Uses exact alarms, survives reboots, and follows
   updated orbit data.
@@ -138,7 +148,15 @@ package name and fingerprint. If they don't match, don't install it.
 - **Find in sky:** the rotation-vector sensor gives the phone's orientation; the target direction is
   rotated into the phone's frame, and the compass is corrected with the magnetic declination
   (`GeomagneticField`). Gyro mode uses the game rotation vector (gyro + accelerometer, no
-  magnetometer) and a heading offset set from the compass, the sun or the satellite.
+  magnetometer) and a heading offset set from the compass, the sun or the target.
+- **Moon, planets and stars:** the Moon from the main terms of the ELP-2000/82 lunar theory as given
+  by Jean Meeus (*Astronomical Algorithms*, ch. 47); the planets from JPL's approximate Keplerian
+  elements (E. M. Standish, valid 1800–2050) with light time and the classic magnitude formulas
+  (including Saturn's rings); stars from Hipparcos positions with proper motion. Everything is
+  precessed to the date and goes through the same Earth-fixed → azimuth/elevation step as the
+  satellites, with atmospheric refraction near the horizon. Rise and set times use the almanac
+  conventions (34′ of refraction, plus the Sun's and Moon's radius); 5-minute search steps refined to
+  a second.
 
 ### Accuracy
 
@@ -152,6 +170,12 @@ The calculations are unit-tested against independent, well-established implement
 | Sun direction | Skyfield + JPL DE421 | 0.010° |
 | Pass rise / highest / set times (66 passes) | Skyfield `find_events` | 0.27 s |
 | Visible-to-the-eye flag | Skyfield | 66 / 66 identical |
+| Moon direction / distance | Skyfield + JPL DE421 | 0.003° / 0.011% |
+| Planet directions (all 7) | Skyfield + JPL DE421 | 0.08° (Saturn), 0.04° (Jupiter), ≤ 0.02° others |
+| Star directions (6 stars, incl. fast movers and Polaris) | Skyfield (from raw Hipparcos) | 0.008° |
+| Rise / set times (Sun, Moon, planets, stars) | Skyfield almanac | 16 s (mostly 1–3 s) |
+| Moon phase times (2027) | Skyfield almanac | 37 s |
+| Planet magnitudes | Skyfield | 0.43 (Mercury) |
 
 The real-world accuracy is limited by the orbit data itself: TLEs drift by a few km per day, which
 is why the app refreshes them daily.
@@ -182,10 +206,12 @@ The version is set in one place, `appVersion` in `app/build.gradle.kts` (semanti
 (git-ignored) with `storeFile`, `storePassword`, `keyAlias` and `keyPassword`. Without it the release
 APK is built unsigned. The APK is also copied to `release/` in the project root (git-ignored).
 
-### Regenerating the test reference data
+### Regenerating the test reference data and the star catalogue
 
 `tools/generate_orbit_reference.py` produces `ReferenceData.kt` (used by the orbit tests) with
-python-sgp4 and Skyfield. Run it from a scratch directory outside the project, because Skyfield
+python-sgp4 and Skyfield. `tools/generate_sky_reference.py` produces `SkyReferenceData.kt` (used by the
+Moon, planet and star tests), and `tools/generate_sky_catalog.py` builds the app's star and
+constellation catalogue `SkyCatalogData.kt`; their docstrings list the catalogue files to download first. Run it from a scratch directory outside the project, because Skyfield
 downloads the JPL ephemeris `de421.bsp` (~17 MB) into the current directory:
 
 ```sh
@@ -199,11 +225,12 @@ venv/bin/python <project>/tools/generate_orbit_reference.py
 ```
 app/src/main/java/io/github/kevinnortier/isstracker/
 ├── orbit/       TLE parser, SGP4, frames, look angles, sun, pass prediction (pure Kotlin)
+├── astro/       Moon, planets, star catalogue, rise/set, Moon phases, tonight's sky (pure Kotlin)
 ├── data/        TLE download + cache + daily refresh, CelesTrak catalog, settings (DataStore)
 ├── location/    device location (LocationManager)
 ├── notify/      pass reminders: planning, exact alarms, notifications, boot receiver
 ├── sensors/     orientation sensor and pointing math
-└── ui/          Compose screens: passes, pass details, find in sky, details, satellites, settings
+└── ui/          Compose screens: passes, pass details, find in sky, tonight, details, satellites, settings
 ```
 
 ## Credits
@@ -216,6 +243,26 @@ app/src/main/java/io/github/kevinnortier/isstracker/
   (AIAA 2006-6753).
 - Test references: [python-sgp4](https://pypi.org/project/sgp4/) (Brandon Rhodes) and
   [Skyfield](https://rhodesmill.org/skyfield/).
+
+### Night sky data
+
+- Star positions, motions, magnitudes and colours: the Hipparcos catalogue (ESA 1997, *The Hipparcos
+  and Tycho Catalogues*, ESA SP-1200), from the copy at NASA's
+  [HEASARC](https://heasarc.gsfc.nasa.gov/).
+- Bayer and Flamsteed designations: the Yale Bright Star Catalogue, 5th ed. (Hoffleit & Warren 1991),
+  also from HEASARC.
+- Star names: the [IAU Catalog of Star Names](https://www.iau.org/public/themes/naming_stars/)
+  (IAU Working Group on Star Names), licensed under
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); taken from the WGSN's
+  [IAU-CSN table](https://www.pas.rochester.edu/~emamajek/WGSN/IAU-CSN.txt).
+- Constellation names and boundaries (used to place the stars and the constellation centres): the
+  IAU boundaries (Delporte 1930; Roman 1987) as bundled with Skyfield.
+- Moon: Jean Meeus, *Astronomical Algorithms* (2nd ed., 1998), ch. 47, after the ELP-2000/82 theory
+  of M. Chapront-Touzé and J. Chapront; the coefficient tables as transcribed in
+  [astropy](https://www.astropy.org/) 5.3 (3-clause BSD license).
+- Planets: E. M. Standish, *Keplerian Elements for Approximate Positions of the Major Planets* (JPL).
+- Icons: the crescent moon and the debug bug are [Material Icons](https://fonts.google.com/icons)
+  (Apache License 2.0).
 
 ## License
 

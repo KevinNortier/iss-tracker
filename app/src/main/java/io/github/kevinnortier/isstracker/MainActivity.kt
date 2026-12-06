@@ -24,6 +24,7 @@ import io.github.kevinnortier.isstracker.ui.satellites.AddSatelliteRoute
 import io.github.kevinnortier.isstracker.ui.satellites.SatellitesRoute
 import io.github.kevinnortier.isstracker.ui.settings.SettingsRoute
 import io.github.kevinnortier.isstracker.ui.theme.ISSTrackerTheme
+import io.github.kevinnortier.isstracker.ui.tonight.TonightRoute
 import io.github.kevinnortier.isstracker.ui.theme.isDark
 
 class MainActivity : ComponentActivity() {
@@ -55,21 +56,24 @@ private object Routes {
     const val PASSES = "passes"
     const val LIVE = "live/{norad}"
     const val SETTINGS = "settings"
-    const val AIM = "aim/{norad}"
+    const val AIM = "aim/{target}"
     const val SATELLITES = "satellites"
     const val ADD_SATELLITE = "satellites/add"
     const val PASS_DETAILS = "pass/{norad}/{rise}"
+    const val TONIGHT = "tonight"
 
     fun passDetails(noradId: Int, riseMillis: Long) = "pass/$noradId/$riseMillis"
     fun live(noradId: Int) = "live/$noradId"
-    fun aim(noradId: Int) = "aim/$noradId"
+    fun aim(target: SkyTarget) = "aim/${target.code}"
 }
 
 @Composable
 private fun AppNavigation() {
     val navController = rememberNavController()
     val openSettings = { navController.navigate(Routes.SETTINGS) { launchSingleTop = true } }
-    val openAim: (Int) -> Unit = { noradId -> navController.navigate(Routes.aim(noradId)) { launchSingleTop = true } }
+    val openAim: (Int) -> Unit = { noradId ->
+        navController.navigate(Routes.aim(SkyTarget.OfSatellite(noradId))) { launchSingleTop = true }
+    }
     val openLive: (Int) -> Unit = { noradId -> navController.navigate(Routes.live(noradId)) { launchSingleTop = true } }
     val noradArg = listOf(navArgument("norad") { type = NavType.IntType })
     val back: () -> Unit = { navController.popBackStack() }
@@ -79,6 +83,7 @@ private fun AppNavigation() {
                 onOpenLive = openLive,
                 onOpenAim = openAim,
                 onOpenSettings = openSettings,
+                onOpenTonight = { navController.navigate(Routes.TONIGHT) { launchSingleTop = true } },
                 onOpenSatellites = { navController.navigate(Routes.SATELLITES) { launchSingleTop = true } },
                 onOpenPass = { noradId, riseMillis -> navController.navigate(Routes.passDetails(noradId, riseMillis)) },
             )
@@ -101,8 +106,16 @@ private fun AppNavigation() {
             val noradId = entry.arguments?.getInt("norad") ?: 0
             LiveRoute(noradId = noradId, onBack = back, onOpenAim = { openAim(noradId) }, onOpenSettings = openSettings)
         }
-        composable(Routes.AIM, arguments = noradArg) { entry ->
-            AimRoute(noradId = entry.arguments?.getInt("norad") ?: 0, onBack = back)
+        composable(Routes.AIM, arguments = listOf(navArgument("target") { type = NavType.StringType })) { entry ->
+            val target = entry.arguments?.getString("target")?.let(SkyTarget::parse)
+                ?: SkyTarget.OfSatellite(Satellite.ISS.noradId)
+            AimRoute(target = target, onBack = back)
+        }
+        composable(Routes.TONIGHT) {
+            TonightRoute(
+                onBack = back,
+                onOpenAim = { target -> navController.navigate(Routes.aim(target)) { launchSingleTop = true } },
+            )
         }
         composable(Routes.SETTINGS) {
             SettingsRoute(

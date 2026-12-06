@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.CardDefaults
@@ -28,6 +29,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -36,6 +38,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,15 +57,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import io.github.kevinnortier.isstracker.Satellite
+import io.github.kevinnortier.isstracker.SkyTarget
+import io.github.kevinnortier.isstracker.astro.Star
 import io.github.kevinnortier.isstracker.sensors.AimSolution
 import io.github.kevinnortier.isstracker.sensors.CompassAccuracy
 import io.github.kevinnortier.isstracker.sensors.HeadingSource
 import io.github.kevinnortier.isstracker.sensors.PointingAxis
 import io.github.kevinnortier.isstracker.ui.DetailRow
 import io.github.kevinnortier.isstracker.ui.Format
-import io.github.kevinnortier.isstracker.ui.SatelliteDot
 import java.time.Duration
+import java.time.Instant
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
@@ -73,11 +78,13 @@ private const val RING_RANGE_DEG = 45.0
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AimRoute(
-    noradId: Int,
+    target: SkyTarget,
     onBack: () -> Unit,
-    viewModel: AimViewModel = viewModel(key = "aim-$noradId", factory = AimViewModel.factory(noradId)),
+    viewModel: AimViewModel = viewModel(key = "aim-${target.code}", factory = AimViewModel.factory(target)),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val pickerSections by viewModel.picker.collectAsStateWithLifecycle()
+    var showPicker by rememberSaveable { mutableStateOf(false) }
     KeepScreenOnInPortrait()
     LockOnFeedback(state.onTarget)
 
@@ -102,7 +109,10 @@ fun AimRoute(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (state.tracked.size > 1) SatelliteSelector(state.tracked, state.noradId, viewModel::selectSatellite)
+            TargetSelector(state.info) {
+                viewModel.loadPicker()
+                showPicker = true
+            }
             AxisSelector(state.axis, viewModel::setAxis)
             HeadingSelector(state.headingSource, viewModel::setHeadingSource)
             when {
@@ -113,13 +123,18 @@ fun AimRoute(
                 state.problem != null -> Text(state.problem!!)
                 else -> {
                     TargetBanner(state)
-                    AimRing(state)
-                    Guidance(state)
+                    if (state.target != null) {
+                        AimRing(state)
+                        Guidance(state)
+                    }
+                    if (state.info.stars.isNotEmpty()) {
+                        ConstellationStars(state.info.stars) { viewModel.selectTarget(SkyTarget.OfStar(it)) }
+                    }
                     if (state.headingSource == HeadingSource.GYRO && !state.gyroUnavailable) {
                         GyroAlignmentCard(
                             state = state,
                             onAlignToSun = viewModel::alignToSun,
-                            onAlignToSatellite = viewModel::alignToSatellite,
+                            onAlignToTarget = viewModel::alignToTarget,
                             onAlignFromCompass = viewModel::alignFromCompass,
                         )
                     } else {
@@ -137,20 +152,49 @@ fun AimRoute(
             }
         }
     }
+    if (showPicker) {
+        TargetPickerSheet(
+            sections = pickerSections,
+            onPick = {
+                viewModel.selectTarget(it)
+                showPicker = false
+            },
+            onDismiss = { showPicker = false },
+        )
+    }
 }
 
+/** What is being aimed at, tap to choose something else. */
 @Composable
-private fun SatelliteSelector(tracked: List<Satellite>, selectedId: Int, onSelect: (Int) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("Satellite", style = MaterialTheme.typography.labelLarge)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            tracked.forEach { s ->
-                FilterChip(
-                    selected = s.noradId == selectedId,
-                    onClick = { onSelect(s.noradId) },
-                    label = { Text(s.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    leadingIcon = { SatelliteDot(s.colorIndex, size = 8.dp) },
+private fun TargetSelector(info: TargetInfo, onChange: () -> Unit) {
+    OutlinedCard(onClick = onChange, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("Target", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    info.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                Text(info.kind, style = MaterialTheme.typography.bodySmall)
+            }
+            Text("Change", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+/** A constellation's brightest stars; tap one to aim at it. */
+@Composable
+private fun ConstellationStars(stars: List<Star>, onSelect: (Int) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Brightest stars", style = MaterialTheme.typography.labelLarge)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            stars.forEach { star ->
+                AssistChip(onClick = { onSelect(star.hip) }, label = { Text(star.displayName) })
             }
         }
     }
@@ -199,7 +243,7 @@ private fun HeadingSelector(source: HeadingSource, onChange: (HeadingSource) -> 
 private fun GyroAlignmentCard(
     state: AimUiState,
     onAlignToSun: () -> Unit,
-    onAlignToSatellite: () -> Unit,
+    onAlignToTarget: () -> Unit,
     onAlignFromCompass: () -> Unit,
 ) {
     Card(Modifier.fillMaxWidth()) {
@@ -215,7 +259,7 @@ private fun GyroAlignmentCard(
                         AlignMethod.COMPASS_AUTO -> "from the compass when this screen opened"
                         AlignMethod.COMPASS -> "from the compass"
                         AlignMethod.SUN -> "by pointing at the sun"
-                        AlignMethod.SATELLITE -> "by pointing at ${alignment.satelliteName ?: "the satellite"}"
+                        AlignMethod.TARGET -> "by pointing at ${alignment.targetName ?: "the target"}"
                     }
                     "North was set $how ($age ago). Magnets don't affect it; it may drift slowly, so re-align " +
                         "now and then."
@@ -224,15 +268,15 @@ private fun GyroAlignmentCard(
             )
             Text(
                 "To align: point the ${if (state.axis == PointingAxis.BACK) "back" else "top"} of the phone " +
-                    "at the sun" + (if (state.bright) " or ${state.satelliteName}" else "") + " and tap the button.",
+                    "at the sun" + (if (state.info.alignable) " or ${state.targetName}" else "") + " and tap the button.",
                 style = MaterialTheme.typography.bodySmall,
             )
             state.alignMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton(onClick = onAlignToSun, enabled = state.canAlignToSun) { Text("Align to sun") }
-                if (state.bright) {
-                    FilledTonalButton(onClick = onAlignToSatellite, enabled = state.canAlignToSatellite) {
-                        Text("Align to ${state.satelliteName}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (state.info.alignable) {
+                    FilledTonalButton(onClick = onAlignToTarget, enabled = state.canAlignToTarget) {
+                        Text("Align to ${state.targetName}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 FilledTonalButton(onClick = onAlignFromCompass) { Text("Align from compass") }
@@ -263,25 +307,43 @@ private fun InterferenceWarning(fieldMicroTesla: Double?) {
 
 @Composable
 private fun TargetBanner(state: AimUiState) {
+    // At the start of a sentence: "The Moon is …", "Jupiter is …".
+    val name = if (state.info.target is SkyTarget.TheMoon) "The Moon" else state.targetName
     when (val target = state.target) {
-        null -> Text("No pass of ${state.satelliteName} in the next 2 days.")
+        null -> Text(
+            when {
+                state.info.target is SkyTarget.OfSatellite -> "No pass of $name in the next 2 days."
+                state.info.neverRises -> "$name never rises above the horizon from here."
+                else -> "$name doesn't rise in the next 2 days."
+            },
+        )
         is AimTarget.Live -> Text(
-            "${state.satelliteName} is above the horizon" +
+            "$name is above the horizon" +
                 (target.pass?.let { " — sets in ${Format.countdown(Duration.between(state.now, it.set.time))}" } ?: ""),
             style = MaterialTheme.typography.titleMedium,
         )
-        is AimTarget.NextRise -> Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        ) {
-            Column(Modifier.padding(12.dp)) {
-                Text("${state.satelliteName} is below the horizon", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Aiming at where it rises: ${Format.time(target.pass.rise.time)} in the " +
-                        "${Format.compassPoint(target.pass.rise.azimuthDeg)}, " +
-                        "in ${Format.countdown(Duration.between(state.now, target.pass.rise.time))}.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
+        is AimTarget.SkyAbove -> Text(
+            "$name is above the horizon" + (
+                target.set?.let { " — sets at ${Format.time(it.time)}, in ${Format.duration(Duration.between(state.now, it.time))}" }
+                    ?: if (state.info.target is SkyTarget.TheMoon) "" else " and doesn't set"
+                ),
+            style = MaterialTheme.typography.titleMedium,
+        )
+        is AimTarget.NextRise -> RiseCard(name, target.pass.rise.time, target.pass.rise.azimuthDeg, state.now)
+        is AimTarget.SkyRise -> RiseCard(name, target.rise.time, target.rise.azimuthDeg, state.now)
+    }
+}
+
+@Composable
+private fun RiseCard(name: String, riseTime: Instant, azimuthDeg: Double, now: Instant) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+        Column(Modifier.padding(12.dp)) {
+            Text("$name is below the horizon", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Aiming at where it rises: ${Format.time(riseTime)} in the ${Format.compassPoint(azimuthDeg)}, " +
+                    "in ${Format.countdown(Duration.between(now, riseTime))}.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
         }
     }
 }
@@ -390,8 +452,9 @@ private fun Numbers(state: AimUiState) {
     val target = state.target ?: return
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
+            val up = target is AimTarget.Live || target is AimTarget.SkyAbove
             DetailRow(
-                if (target is AimTarget.Live) "${state.satelliteName}" else "Rise point",
+                if (up) state.targetName else "Rise point",
                 "az ${Format.degrees1(target.direction.azimuthDeg)}  el ${Format.degrees1(target.direction.elevationDeg)}",
             )
             state.aim?.let {
@@ -400,9 +463,15 @@ private fun Numbers(state: AimUiState) {
                     "az ${Format.degrees1(it.pointing.azimuthDeg)}  el ${Format.degrees1(it.pointing.elevationDeg)}",
                 )
             }
-            if (target is AimTarget.Live) {
-                DetailRow("Distance", Format.km(target.look.rangeKm))
+            when {
+                target is AimTarget.Live -> DetailRow("Distance", Format.km(target.look.rangeKm))
+                target is AimTarget.SkyAbove && state.info.target is SkyTarget.TheMoon ->
+                    DetailRow("Distance", Format.km(target.distanceKm))
+                target is AimTarget.SkyAbove && state.info.target is SkyTarget.OfPlanet ->
+                    DetailRow("Distance", Format.au(target.distanceKm))
             }
+            state.info.moonLitFraction?.let { DetailRow("Lit", Format.percent(it)) }
+            state.info.magnitude?.let { DetailRow("Magnitude", Format.magnitude(it)) }
             DetailRow("Magnetic declination", Format.degrees1(state.declinationDeg))
             DetailRow("Heading from", if (state.headingSource == HeadingSource.GYRO && !state.gyroUnavailable) "Gyro" else "Compass")
             DetailRow("Compass calibration", state.compassAccuracy.label())

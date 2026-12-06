@@ -9,6 +9,13 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import io.github.kevinnortier.isstracker.AppContainer
 import io.github.kevinnortier.isstracker.IssTrackerApp
 import io.github.kevinnortier.isstracker.Satellite
+import io.github.kevinnortier.isstracker.SkyTarget
+import io.github.kevinnortier.isstracker.astro.CelestialObject
+import io.github.kevinnortier.isstracker.astro.Moon
+import io.github.kevinnortier.isstracker.astro.RiseSet
+import io.github.kevinnortier.isstracker.astro.SkyEvent
+import io.github.kevinnortier.isstracker.astro.SkyPosition
+import io.github.kevinnortier.isstracker.astro.Star
 import io.github.kevinnortier.isstracker.data.settings.resolveObserver
 import io.github.kevinnortier.isstracker.orbit.GeodeticLocation
 import io.github.kevinnortier.isstracker.orbit.LookAngles
@@ -33,15 +40,19 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import kotlin.math.roundToInt
 
 /** What the aiming screen points at. */
 sealed interface AimTarget {
@@ -52,6 +63,12 @@ sealed interface AimTarget {
 
     /** Below the horizon: aim at where the next pass rises, so the antenna is ready. */
     data class NextRise(override val direction: AzEl, val pass: Pass) : AimTarget
+
+    /** The Moon, a planet, a star or a constellation above the horizon (as seen, with refraction). */
+    data class SkyAbove(override val direction: AzEl, val distanceKm: Double, val set: SkyEvent?) : AimTarget
+
+    /** The Moon, a planet, a star or a constellation below the horizon: aim at where it rises. */
+    data class SkyRise(override val direction: AzEl, val rise: SkyEvent) : AimTarget
 }
 
 /**
@@ -67,24 +84,56 @@ fun chooseTarget(look: LookAngles, passes: List<Pass>, now: Instant): AimTarget?
     return AimTarget.NextRise(AzEl(next.rise.azimuthDeg, next.rise.elevationDeg), next)
 }
 
+/**
+ * Like [chooseTarget] for an object outside the solar system's satellites: itself while it's up (its centre
+ * above its rising elevation, as rise and set times count it), otherwise its next rise point on the horizon.
+ * [events] are its rise/set events from before [now] onwards. Null if it's down and doesn't rise in them.
+ */
+fun chooseSkyTarget(obj: CelestialObject, position: SkyPosition, events: List<SkyEvent>, now: Instant): AimTarget? {
+    if (position.elevationDeg >= obj.risingElevationDeg(position)) {
+        return AimTarget.SkyAbove(
+            AzEl(position.azimuthDeg, position.apparentElevationDeg),
+            position.distanceKm,
+            events.firstOrNull { it.type == SkyEvent.Type.SET && it.time.isAfter(now) },
+        )
+    }
+    val rise = events.firstOrNull { it.type == SkyEvent.Type.RISE && it.time.isAfter(now) } ?: return null
+    return AimTarget.SkyRise(AzEl(rise.azimuthDeg, 0.0), rise)
+}
+
 /** How the gyro heading was aligned to north. */
-enum class AlignMethod { COMPASS_AUTO, COMPASS, SUN, SATELLITE }
+enum class AlignMethod { COMPASS_AUTO, COMPASS, SUN, TARGET }
 
 /** Gyro-mode heading alignment: true azimuth = gyro azimuth + [offsetDeg]. */
 data class HeadingAlignment(
     val offsetDeg: Double,
     val method: AlignMethod,
     val time: Instant,
-    /** The satellite pointed at, for [AlignMethod.SATELLITE]. */
-    val satelliteName: String? = null,
+    /** What was pointed at, for [AlignMethod.TARGET]. */
+    val targetName: String? = null,
+)
+
+/** What is being aimed at, for display. */
+data class TargetInfo(
+    val target: SkyTarget,
+    val name: String,
+    /** What kind of object, e.g. "Planet" or "Star in Orion". */
+    val kind: String,
+    /** Easy to see, so it can be used to align the gyro heading. */
+    val alignable: Boolean = false,
+    /** Brightness (lower is brighter), if known. */
+    val magnitude: Double? = null,
+    /** The Moon's lit fraction, 0–1. */
+    val moonLitFraction: Double? = null,
+    /** A constellation's brightest stars, brightest first. */
+    val stars: List<Star> = emptyList(),
+    /** A star or constellation that is never above the horizon from here. */
+    val neverRises: Boolean = false,
 )
 
 data class AimUiState(
-    val noradId: Int,
-    val satelliteName: String,
-    /** Bright enough to see, so it can be used to align the gyro heading. */
-    val bright: Boolean = false,
-    /** Tracked satellites to choose from. */
+    val info: TargetInfo,
+    /** Tracked satellites, for the target picker. */
     val tracked: List<Satellite> = emptyList(),
     val sensorAvailable: Boolean = true,
     val axis: PointingAxis = PointingAxis.BACK,
@@ -98,7 +147,7 @@ data class AimUiState(
     /** Where the sun is, and whether it's a good alignment target right now. */
     val sun: AzEl? = null,
     val canAlignToSun: Boolean = false,
-    val canAlignToSatellite: Boolean = false,
+    val canAlignToTarget: Boolean = false,
     /** Why aiming isn't possible (no location / orbit data), if so. */
     val problem: String? = null,
     val target: AimTarget? = null,
@@ -112,12 +161,13 @@ data class AimUiState(
     val now: Instant = Instant.EPOCH,
 ) {
     val onTarget: Boolean get() = aim != null && target != null && aim.separationDeg <= ON_TARGET_DEG
+    val targetName: String get() = info.name
 
     companion object {
         /** Within this many degrees counts as "on target". */
         const val ON_TARGET_DEG = 5.0
 
-        /** Aligning to the sun or a satellite needs it clearly above the horizon but not overhead. */
+        /** Aligning to the sun or a target needs it clearly above the horizon but not overhead. */
         val ALIGN_ELEVATION_RANGE = 2.0..75.0
     }
 }
@@ -125,48 +175,73 @@ data class AimUiState(
 @OptIn(ExperimentalCoroutinesApi::class)
 class AimViewModel(
     private val container: AppContainer,
-    noradId: Int,
+    initialTarget: SkyTarget,
     private val clock: Clock = Clock.systemUTC(),
 ) : ViewModel() {
 
     private data class Geometry(
-        val predictor: PassPredictor?,
-        val passes: List<Pass>,
-        val location: GeodeticLocation?,
-        val declinationDeg: Double,
-        val problem: String?,
+        val target: SkyTarget,
+        val predictor: PassPredictor? = null,
+        val passes: List<Pass> = emptyList(),
+        /** For the Moon, planets, stars and constellations. */
+        val sky: CelestialObject? = null,
+        val skyEvents: List<SkyEvent> = emptyList(),
+        val skyInfo: TargetInfo? = null,
+        val location: GeodeticLocation? = null,
+        val declinationDeg: Double = 0.0,
+        val problem: String? = null,
     )
 
     private val settings = container.settingsRepository.settings
     private val sensor = container.orientationSensor
 
-    /** The satellite being aimed at; can be switched on the screen. */
-    private val selectedId = MutableStateFlow(noradId)
+    /** What is being aimed at; can be switched on the screen. */
+    private val selected = MutableStateFlow(initialTarget)
     private val tracked = container.settingsRepository.trackedSatellites
 
-    /** The selected satellite (a placeholder if it's not tracked any more). */
-    private val selected: Flow<Satellite> = combine(selectedId, tracked) { id, list ->
-        list.firstOrNull { it.noradId == id } ?: Satellite(id, "#$id")
+    /** The target with its orbit data (null for anything but satellites), always as a matching pair. */
+    private val targetWithTle: Flow<Pair<SkyTarget, Tle?>> = selected.flatMapLatest { target ->
+        if (target is SkyTarget.OfSatellite) {
+            container.tleRepository.latest(target.noradId).map { target to it?.tle }
+        } else {
+            flowOf(target to null)
+        }
     }.distinctUntilChanged()
 
-    private val inputs: Flow<Pair<Tle?, Pair<GeodeticLocation?, Double>>> = combine(
-        selectedId.flatMapLatest { id -> container.tleRepository.latest(id) }.map { it?.tle }.distinctUntilChanged(),
+    private val inputs = combine(
+        targetWithTle,
         settings.map { it.resolveObserver()?.location to it.minElevationDeg }.distinctUntilChanged(),
-    ) { tle, observer -> tle to observer }
+    ) { target, observer -> target to observer }
 
-    /** Predictor, the next days of passes and the magnetic declination; recalculated when inputs change. */
-    private val geometry: Flow<Geometry> = inputs.mapLatest { (tle, observer) ->
+    /** Predictor or rise/set times for the next days, and the magnetic declination; recalculated when inputs change. */
+    private val geometry: Flow<Geometry> = inputs.mapLatest { (targetAndTle, observer) ->
+        val (target, tle) = targetAndTle
         val (location, minElevation) = observer
+        val now = clock.instant()
+        if (location == null) return@mapLatest Geometry(target, problem = "Choose a location first (Settings).")
+        val declination = declination(location, now)
+        val sky = target.celestial()
         when {
-            location == null -> Geometry(null, emptyList(), null, 0.0, "Choose a location first (Settings).")
-            tle == null -> Geometry(null, emptyList(), location, 0.0, "Waiting for orbit data…")
-            else -> try {
-                val predictor = PassPredictor(tle, location, minElevation)
-                val now = clock.instant()
-                val passes = predictor.passes(now, now.plus(Duration.ofDays(2)))
-                Geometry(predictor, passes, location, declination(location, now), null)
+            target is SkyTarget.OfSatellite && tle == null ->
+                Geometry(target, location = location, problem = "Waiting for orbit data…")
+            target is SkyTarget.OfSatellite -> try {
+                val predictor = PassPredictor(tle!!, location, minElevation)
+                val passes = predictor.passes(now, now.plus(LOOKAHEAD))
+                Geometry(target, predictor, passes, location = location, declinationDeg = declination)
             } catch (e: RuntimeException) {
-                Geometry(null, emptyList(), location, 0.0, "Could not calculate the position: ${e.message}")
+                Geometry(target, location = location, problem = "Could not calculate the position: ${e.message}")
+            }
+            sky == null -> Geometry(target, location = location, problem = "Unknown target.")
+            else -> {
+                val events = RiseSet.events(sky, location, now.minus(Duration.ofMinutes(10)), now.plus(LOOKAHEAD))
+                Geometry(
+                    target,
+                    sky = sky,
+                    skyEvents = events,
+                    skyInfo = skyInfo(target, sky, location, events, now),
+                    location = location,
+                    declinationDeg = declination,
+                )
             }
         }
     }.flowOn(Dispatchers.Default)
@@ -187,21 +262,16 @@ class AimViewModel(
             }
     }
 
-    // The latest values, for the align actions.
+    // The latest values, for the align actions and the picker.
     private var lastReading: OrientationReading? = null
     private var lastState: AimUiState? = null
+    private var lastLocation: GeodeticLocation? = null
 
-    private data class Setup(
-        val axis: PointingAxis,
-        val source: HeadingSource,
-        val satellite: Satellite,
-        val tracked: List<Satellite>,
-    )
+    private data class Setup(val axis: PointingAxis, val source: HeadingSource, val tracked: List<Satellite>)
 
     private val setup: Flow<Setup> = combine(
         settings.map { it.pointingAxis }.distinctUntilChanged(),
         headingSource,
-        selected,
         tracked,
         ::Setup,
     )
@@ -212,12 +282,19 @@ class AimViewModel(
         readings,
         combine(alignment, alignMessage, ::Pair),
         secondTicker(clock), // keeps the target moving even without sensor readings
-    ) { (axis, source, satellite, trackedList), geo, reading, (align, message), _ ->
+    ) { (axis, source, trackedList), geo, reading, (align, message), _ ->
         val now = clock.instant()
         lastReading = reading
-        val target = geo.predictor?.let { p ->
-            runCatching { chooseTarget(p.lookAngles(now), geo.passes, now) }.getOrNull()
+        lastLocation = geo.location
+        val target = when {
+            geo.predictor != null -> runCatching {
+                chooseTarget(geo.predictor.lookAngles(now), geo.passes, now)
+            }.getOrNull()
+            geo.sky != null && geo.location != null ->
+                chooseSkyTarget(geo.sky, geo.sky.position(geo.location, now), geo.skyEvents, now)
+            else -> null
         }
+        val info = geo.skyInfo ?: satelliteInfo(geo.target, trackedList)
 
         // Gyro mode starts aligned from the compass as soon as both readings are there.
         var currentAlignment = align
@@ -247,10 +324,9 @@ class AimViewModel(
             val (az, el) = Sun.lookAngles(location, now)
             AzEl(az, el)
         }
+        val targetUp = target is AimTarget.Live || target is AimTarget.SkyAbove
         AimUiState(
-            noradId = satellite.noradId,
-            satelliteName = satellite.displayName,
-            bright = satellite.bright,
+            info = info,
             tracked = trackedList,
             sensorAvailable = sensor.isAvailable,
             axis = axis,
@@ -260,8 +336,8 @@ class AimViewModel(
             alignMessage = message,
             sun = sun,
             canAlignToSun = sun != null && sun.elevationDeg in AimUiState.ALIGN_ELEVATION_RANGE,
-            canAlignToSatellite = satellite.bright && target is AimTarget.Live &&
-                target.direction.elevationDeg in AimUiState.ALIGN_ELEVATION_RANGE,
+            canAlignToTarget = info.alignable && targetUp &&
+                target!!.direction.elevationDeg in AimUiState.ALIGN_ELEVATION_RANGE,
             problem = geo.problem,
             target = target,
             aim = aim,
@@ -275,19 +351,35 @@ class AimViewModel(
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(2_000), // stops the sensors shortly after leaving the screen
-        AimUiState(noradId = noradId, satelliteName = ""),
+        AimUiState(info = TargetInfo(initialTarget, "", "")),
     )
 
+    /** Everything that can be picked, with where it is now; null until [loadPicker] has run. */
+    private val pickerState = MutableStateFlow<List<PickerSection>?>(null)
+    val picker: StateFlow<List<PickerSection>?> = pickerState
+
     init {
-        // Make sure the cached orbit data is loaded (and downloaded if missing) for the selected satellite.
+        // Make sure the cached orbit data is loaded (and downloaded if missing) for a selected satellite.
         viewModelScope.launch {
-            selectedId.collect { id -> runCatching { container.tleRepository.getTle(id) } }
+            selected.collect { target ->
+                if (target is SkyTarget.OfSatellite) runCatching { container.tleRepository.getTle(target.noradId) }
+            }
         }
     }
 
-    /** Aims at another tracked satellite. The gyro alignment stays valid (it's about the phone, not the target). */
-    fun selectSatellite(noradId: Int) {
-        selectedId.value = noradId
+    /** Aims at something else. The gyro alignment stays valid (it's about the phone, not the target). */
+    fun selectTarget(target: SkyTarget) {
+        selected.value = target
+    }
+
+    /** Builds the picker's lists with current positions (call when the picker opens). */
+    fun loadPicker() {
+        viewModelScope.launch {
+            val satellites = tracked.first()
+            pickerState.value = withContext(Dispatchers.Default) {
+                TargetPicker.sections(satellites, lastLocation, clock.instant())
+            }
+        }
     }
 
     fun setAxis(axis: PointingAxis) {
@@ -312,26 +404,27 @@ class AimViewModel(
         alignToDirection(sun, AlignMethod.SUN)
     }
 
-    /** Gyro mode: the user points the phone at the (bright, visible) satellite; its known azimuth sets north. */
-    fun alignToSatellite() {
+    /** Gyro mode: the user points the phone at the (easily seen) target; its known azimuth sets north. */
+    fun alignToTarget() {
         val state = lastState ?: return
-        val target = state.target as? AimTarget.Live ?: return
-        alignToDirection(target.direction, AlignMethod.SATELLITE, state.satelliteName)
+        if (!state.canAlignToTarget) return
+        val target = state.target ?: return
+        alignToDirection(target.direction, AlignMethod.TARGET, state.targetName)
     }
 
-    private fun alignToDirection(direction: AzEl, method: AlignMethod, satelliteName: String? = null) {
+    private fun alignToDirection(direction: AzEl, method: AlignMethod, targetName: String? = null) {
         val reading = lastReading ?: return
         val axis = lastState?.axis ?: PointingAxis.BACK
         val offset = Pointing.gyroOffsetFromTarget(reading.rotationMatrix, axis, direction.azimuthDeg)
         if (offset == null) {
             alignMessage.value = "Can't align while pointing almost straight up or down."
         } else {
-            setAlignment(offset, method, satelliteName)
+            setAlignment(offset, method, targetName)
         }
     }
 
-    private fun setAlignment(offset: Double, method: AlignMethod, satelliteName: String? = null) {
-        alignment.value = HeadingAlignment(offset, method, clock.instant(), satelliteName)
+    private fun setAlignment(offset: Double, method: AlignMethod, targetName: String? = null) {
+        alignment.value = HeadingAlignment(offset, method, clock.instant(), targetName)
         alignMessage.value = null
     }
 
@@ -343,10 +436,61 @@ class AimViewModel(
     ).declination.toDouble()
 
     companion object {
-        fun factory(noradId: Int): ViewModelProvider.Factory = viewModelFactory {
+        /** How far ahead passes and rise times are looked for. */
+        private val LOOKAHEAD: Duration = Duration.ofDays(2)
+
+        /** Planets and stars at least this bright (magnitude) are easy to point at for aligning the gyro. */
+        private const val ALIGNABLE_MAGNITUDE = 1.5
+
+        private fun satelliteInfo(target: SkyTarget, tracked: List<Satellite>): TargetInfo {
+            val id = (target as? SkyTarget.OfSatellite)?.noradId ?: 0
+            val satellite = tracked.firstOrNull { it.noradId == id } ?: Satellite(id, "#$id")
+            return TargetInfo(target, satellite.displayName, "Satellite", alignable = satellite.bright)
+        }
+
+        private fun skyInfo(
+            target: SkyTarget,
+            sky: CelestialObject,
+            location: GeodeticLocation,
+            events: List<SkyEvent>,
+            now: Instant,
+        ): TargetInfo {
+            val position = sky.position(location, now)
+            val down = position.elevationDeg < sky.risingElevationDeg(position)
+            // Stars keep their place on the sky: no rising in two days means never.
+            val neverRises = down && events.none { it.type == SkyEvent.Type.RISE }
+            return when (sky) {
+                CelestialObject.TheSun -> TargetInfo(target, sky.name, "Star")
+                CelestialObject.TheMoon -> {
+                    val lit = Moon.phase(now).illuminatedFraction
+                    TargetInfo(target, sky.name, "${(lit * 100).roundToInt()}% lit", alignable = true, moonLitFraction = lit)
+                }
+                is CelestialObject.OfPlanet -> {
+                    val magnitude = sky.planet.state(now).magnitude
+                    TargetInfo(target, sky.name, "Planet", magnitude <= ALIGNABLE_MAGNITUDE, magnitude)
+                }
+                is CelestialObject.OfStar -> TargetInfo(
+                    target,
+                    sky.name,
+                    "Star in " + TargetPicker.constellationName(sky.star.constellation),
+                    alignable = sky.star.magnitude <= ALIGNABLE_MAGNITUDE,
+                    magnitude = sky.star.magnitude,
+                    neverRises = neverRises,
+                )
+                is CelestialObject.OfConstellation -> TargetInfo(
+                    target,
+                    sky.name,
+                    "Constellation",
+                    stars = sky.constellation.stars.take(6),
+                    neverRises = neverRises,
+                )
+            }
+        }
+
+        fun factory(target: SkyTarget): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val app = this[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as IssTrackerApp
-                AimViewModel(app.container, noradId)
+                AimViewModel(app.container, target)
             }
         }
     }
