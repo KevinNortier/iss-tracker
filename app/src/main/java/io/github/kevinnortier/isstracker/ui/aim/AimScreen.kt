@@ -307,7 +307,8 @@ private fun InterferenceWarning(fieldMicroTesla: Double?) {
 
 @Composable
 private fun TargetBanner(state: AimUiState) {
-    val name = state.targetName
+    // At the start of a sentence: "The Moon is …", "Jupiter is …".
+    val name = if (state.info.target is SkyTarget.TheMoon) "The Moon" else state.targetName
     when (val target = state.target) {
         null -> Text(
             when {

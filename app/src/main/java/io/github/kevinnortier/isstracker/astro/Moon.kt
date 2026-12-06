@@ -113,6 +113,10 @@ object Moon {
         return Coordinates.angles(ecl).first
     }
 
+    // The two coefficient tables below were taken from astropy 5.3 (astropy/coordinates/orbital_elements.py),
+    // Copyright (c) 2011-2022, Astropy Developers, under the 3-clause BSD license:
+    // https://github.com/astropy/astropy/blob/v5.3.4/LICENSE.rst
+
     /** Meeus table 47.A: multiples of D, M, M′, F; longitude (1e-6°) and distance (1e-3 km) coefficients. */
     private val LONGITUDE_DISTANCE = intArrayOf(
         0, 0, 1, 0, 6288774, -20905355,
