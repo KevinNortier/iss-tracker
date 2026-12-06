@@ -71,6 +71,15 @@ object Format {
 
     fun km(value: Double): String = String.format(Locale.ROOT, "%,.0f km", value)
 
+    /** Distance in astronomical units (Earth–Sun distances), e.g. "5.21 AU". */
+    fun au(km: Double): String = String.format(Locale.ROOT, "%.2f AU", km / 149_597_870.7)
+
+    /** Fraction 0–1 as a whole percentage, e.g. "42%". */
+    fun percent(fraction: Double): String = "${(fraction * 100).roundToInt()}%"
+
+    /** Astronomical magnitude with one decimal and a real minus sign, e.g. "−2.3". */
+    fun magnitude(value: Double): String = String.format(Locale.ROOT, "%.1f", value).replace('-', '−')
+
     fun kmPerSec(value: Double): String = String.format(Locale.ROOT, "%.2f km/s", value)
 
     fun meters(value: Double): String = String.format(Locale.ROOT, "%.0f m", value)
