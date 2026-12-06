@@ -24,6 +24,7 @@ import io.github.kevinnortier.isstracker.ui.satellites.AddSatelliteRoute
 import io.github.kevinnortier.isstracker.ui.satellites.SatellitesRoute
 import io.github.kevinnortier.isstracker.ui.settings.SettingsRoute
 import io.github.kevinnortier.isstracker.ui.theme.ISSTrackerTheme
+import io.github.kevinnortier.isstracker.ui.tonight.TonightRoute
 import io.github.kevinnortier.isstracker.ui.theme.isDark
 
 class MainActivity : ComponentActivity() {
@@ -59,6 +60,7 @@ private object Routes {
     const val SATELLITES = "satellites"
     const val ADD_SATELLITE = "satellites/add"
     const val PASS_DETAILS = "pass/{norad}/{rise}"
+    const val TONIGHT = "tonight"
 
     fun passDetails(noradId: Int, riseMillis: Long) = "pass/$noradId/$riseMillis"
     fun live(noradId: Int) = "live/$noradId"
@@ -81,6 +83,7 @@ private fun AppNavigation() {
                 onOpenLive = openLive,
                 onOpenAim = openAim,
                 onOpenSettings = openSettings,
+                onOpenTonight = { navController.navigate(Routes.TONIGHT) { launchSingleTop = true } },
                 onOpenSatellites = { navController.navigate(Routes.SATELLITES) { launchSingleTop = true } },
                 onOpenPass = { noradId, riseMillis -> navController.navigate(Routes.passDetails(noradId, riseMillis)) },
             )
@@ -107,6 +110,12 @@ private fun AppNavigation() {
             val target = entry.arguments?.getString("target")?.let(SkyTarget::parse)
                 ?: SkyTarget.OfSatellite(Satellite.ISS.noradId)
             AimRoute(target = target, onBack = back)
+        }
+        composable(Routes.TONIGHT) {
+            TonightRoute(
+                onBack = back,
+                onOpenAim = { target -> navController.navigate(Routes.aim(target)) { launchSingleTop = true } },
+            )
         }
         composable(Routes.SETTINGS) {
             SettingsRoute(

@@ -21,6 +21,7 @@ object Format {
     private val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     private val TIME_SECONDS: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
     private val DAY: DateTimeFormatter = DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.ENGLISH)
+    private val SHORT_DAY_TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE d MMM, HH:mm", Locale.ENGLISH)
 
     /** 24 h clock time, e.g. "21:14". */
     fun time(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): String = TIME.format(instant.atZone(zone))
@@ -35,6 +36,10 @@ object Format {
         today.plusDays(1) -> "Tomorrow"
         else -> DAY.format(date)
     }
+
+    /** Short day and time, e.g. "Wed 24 Dec, 13:22". */
+    fun shortDayTime(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): String =
+        SHORT_DAY_TIME.format(instant.atZone(zone))
 
     /** Whole degrees, e.g. "45°" (used in lists). */
     fun degrees0(value: Double): String = "${value.roundToInt()}°"
